@@ -14,10 +14,17 @@ const PORT_DELTA_RIVER = 3004;
 
 // Express server with same endpoints
 const expressApp = express();
+
 expressApp.get('/', (req, res) => res.send('Hello from Express!'));
 expressApp.get('/user/:id', (req, res) => res.json({ userId: req.params.id }));
-expressApp.get('/api/health', (req, res) => res.send('OK'));
-expressApp.get('/api/status', (req, res) => res.send('OK'));
+expressApp.get('/api/health-1', (req, res) => res.send('OK'));
+expressApp.get('/api/status-1', (req, res) => res.send('OK'));
+
+const expressSubApp = express.Router();
+expressSubApp.get('/health-2', (req, res) => res.send('OK'));
+expressSubApp.get('/status-2', (req, res) => res.send('OK'));
+expressApp.use('/api', expressSubApp);
+
 expressApp.listen(PORT_EXPRESS, () => {
   console.log(`Express server listening on port ${PORT_EXPRESS}`);
 });
@@ -26,8 +33,13 @@ expressApp.listen(PORT_EXPRESS, () => {
 const honoApp = new Hono();
 honoApp.get('/', (c) => c.text('Hello from Hono!'));
 honoApp.get('/user/:id', (c) => c.json({ userId: c.req.param('id') }));
-honoApp.get('/api/health', (c) => c.text('OK'));
-honoApp.get('/api/status', (c) => c.text('OK'));
+honoApp.get('/api/health-1', (c) => c.text('OK'));
+honoApp.get('/api/status-1', (c) => c.text('OK'));
+
+const honoSubApp = new Hono();
+honoSubApp.get('/health-2', (c) => c.text('OK'));
+honoSubApp.get('/status-2', (c) => c.text('OK'));
+honoApp.route('/api', honoSubApp);
 
 serve({
   fetch: honoApp.fetch,
@@ -56,10 +68,26 @@ const deltaRouter = createRouter(
     },
   },
   {
+    path: '/api/health-1',
+    method: 'GET',
+    resolver: (req: http.IncomingMessage, res: http.ServerResponse) => {
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end('OK');
+    },
+  },
+  {
+    path: '/api/status-1',
+    method: 'GET',
+    resolver: (req: http.IncomingMessage, res: http.ServerResponse) => {
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end('OK');
+    },
+  },
+  {
     path: '/api',
     resolver: createRouter(
       {
-        path: '/health',
+        path: '/health-2',
         method: 'GET',
         resolver: (req: http.IncomingMessage, res: http.ServerResponse) => {
           res.writeHead(200, { 'Content-Type': 'text/plain' });
@@ -67,7 +95,7 @@ const deltaRouter = createRouter(
         },
       },
       {
-        path: '/status',
+        path: '/status-2',
         method: 'GET',
         resolver: (req: http.IncomingMessage, res: http.ServerResponse) => {
           res.writeHead(200, { 'Content-Type': 'text/plain' });
@@ -119,10 +147,30 @@ const deltaRiverRouter = createRouter(
     })
   },
   {
+    path: '/api/health-1',
+    method: 'GET',
+    resolver: createEndpoint({
+      handler: createHandler(({ res }: RiverEvent) => {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end('OK');
+      })
+    })
+  },
+  {
+    path: '/api/status-1',
+    method: 'GET',
+    resolver: createEndpoint({
+      handler: createHandler(({ res }: RiverEvent) => {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end('OK');
+      })
+    })
+  },
+  {
     path: '/api',
     resolver: createRouter(
       {
-        path: '/health',
+        path: '/health-2',
         method: 'GET',
         resolver: createEndpoint({
           handler: createHandler(({ res }: RiverEvent) => {
@@ -132,7 +180,7 @@ const deltaRiverRouter = createRouter(
         })
       },
       {
-        path: '/status',
+        path: '/status-2',
         method: 'GET',
         resolver: createEndpoint({
           handler: createHandler(({ res }: RiverEvent) => {
@@ -181,10 +229,8 @@ type ResultRecord = {
 };
 
 async function runBenchmarks() {
-  console.log('Running benchmarks...');
   const results: ResultRecord[] = [];
-
-  const endpoints = ['/', '/user/123', '/api/health', '/api/status'];
+  const endpoints = ['/', '/user/123', '/api/health-1', '/api/status-1', '/api/health-2', '/api/status-2'];
 
   for (const { name, port } of [
     { name: 'Express', port: PORT_EXPRESS },
@@ -194,10 +240,10 @@ async function runBenchmarks() {
   ]) {
     for (const endpoint of endpoints) {
       console.log(`\n→ Benchmarking ${name} ${endpoint} on port ${port} ...`);
+
       const url = `http://localhost:${port}${endpoint}`;
       const result = await autocannon({ url, connections: 100, duration: 10 });
-      // Pull useful metrics and store a compact summary
-      const summary = {
+      const summary = { // Pull useful metrics and store a compact summary
         requestsPerSec: result.requests.average,
         latency: {
           p50: result.latency.p50,
@@ -211,47 +257,52 @@ async function runBenchmarks() {
       };
 
       results.push({ name, endpoint, port, summary, raw: result });
-
-      // Pretty print the summary
       console.log(`  ${name} ${endpoint} — ${Math.round(summary.requestsPerSec)} req/sec, p50 ${summary.latency.p50} ms, p99 ${summary.latency.p99} ms, errors ${summary.errors}`);
+
       if (summary.throughput !== null) {
         console.log(`  throughput: ${Math.round(summary.throughput / 1024)} KB/sec`);
       }
     }
   }
-  // Comparative summary
+
   console.log('\n=== Comparative summary by endpoint ===');
+
   for (const endpoint of endpoints) {
-    const rows = results.filter(r => r.endpoint === endpoint).map(r => ({ name: r.name, rps: r.summary.requestsPerSec, p50: r.summary.latency.p50 }));
+    const rows = results.filter(r => r.endpoint === endpoint).map(
+      r => ({ name: r.name, rps: r.summary.requestsPerSec, p50: r.summary.latency.p50 })
+    );
+
     rows.sort((a, b) => b.rps - a.rps);
     console.log(`\nEndpoint: ${endpoint}`);
     rows.forEach((r, i) => {
       const best = rows[0].rps;
       const pct = best > 0 ? ((r.rps / best) * 100).toFixed(1) : '0.0';
+
       console.log(`  ${i + 1}. ${r.name}: ${Math.round(r.rps)} req/sec (${pct}% of best), p50 ${r.p50} ms`);
     });
   }
 
-  // Global ranking by average requests/sec across endpoints
   console.log('\n=== Global framework ranking (avg req/sec) ===');
+
   const frameworks = Array.from(new Set(results.map(r => r.name)));
   const global = frameworks.map(name => {
     const items = results.filter(r => r.name === name).map(r => r.summary.requestsPerSec);
     const avg = items.reduce((s, v) => s + v, 0) / items.length;
+
     return { name, avg };
   }).sort((a, b) => b.avg - a.avg);
+
   global.forEach((g, i) => {
     const best = global[0].avg;
     const pct = best > 0 ? ((g.avg / best) * 100).toFixed(1) : '0.0';
     console.log(`  ${i + 1}. ${g.name}: ${Math.round(g.avg)} req/sec (avg across endpoints) — ${pct}% of best`);
   });
-
-  // Exit cleanly
   process.exit(0);
 }
 
 // Wait a bit for servers to be fully up
 console.log('Waiting 5 seconds for servers to be fully up...');
 setTimeout(() => {
+  console.log('Running benchmarks...');
   runBenchmarks();
 }, 5000);
